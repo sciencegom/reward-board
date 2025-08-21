@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>[포인트 래더보드]</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#f6f7fb; margin:0; padding:24px; }
+  .bar { display:flex; gap:8px; align-items:center; justify-content:center; margin-bottom:16px; flex-wrap:wrap; }
+  .bar input { padding:8px 10px; border:1px solid #ddd; border-radius:8px; min-width:260px; }
+  .bar button { padding:8px 12px; border:0; border-radius:8px; cursor:pointer; background:#111827; color:#fff; }
+  .wrap { display:grid; grid-template-columns: 1.2fr 0.8fr; gap:16px; max-width:1200px; margin:0 auto; }
+  .panel { background:#fff; border-radius:14px; box-shadow:0 2px 10px rgba(0,0,0,0.06); padding:16px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap:10px; }
+  .card { border:1px solid #eee; border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  .card h3 { margin:0; font-size:18px; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; }
+  .btns button { padding:6px 10px; border-radius:8px; border:1px solid #ddd; background:#fafafa; cursor:pointer; }
+  .btns button:active { transform: translateY(1px); }
+  .rank h3 { margin-top:0; }
+  .row { display:flex; justify-content:space-between; padding:6px 8px; border-bottom:1px dashed #eee; }
+  .muted { color:#6b7280; font-size:12px; }
+</style>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, collection, addDoc, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+// 필요 시 익명인증을 쓰고 싶다면 아래 2줄을 추가하세요:
+// import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyA67vsBnnxLW-5UbkEMdES3MTzWOwY_zvk",
+  authDomain: "realtime-reward-board.firebaseapp.com",
+  projectId: "realtime-reward-board",
+  storageBucket: "realtime-reward-board.appspot.com",
+  messagingSenderId: "371810772387",
+  appId: "1:371810772387:web:c0f40246c2c379e2caa616"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+// (선택) 익명 로그인 필요할 때만 사용:
+// const auth = getAuth(app); signInAnonymously(auth);
+
+const TEAMS = Array.from({length:14}, (_,i)=> `${i+1}조`);
+const PRESETS = [1,3,5,-1];
+
+let CURRENT_SESSION = "";
+
+// 엘리먼트
+const sessionInput = document.createElement('input');
+sessionInput.placeholder = "세션ID 입력 (예: 2025-08-21-2차시)";
+const applyBtn = document.createElement('button');
+applyBtn.textContent = "세션 적용";
+const bar = document.createElement('div'); bar.className="bar";
+bar.append(sessionInput, applyBtn);
+document.addEventListener('DOMContentLoaded', () => document.body.prepend(bar));
+
+const wrap = document.createElement('div'); wrap.className = "wrap";
+const left = document.createElement('div'); left.className = "panel";
+const right = document.createElement('div'); right.className = "panel rank";
+wrap.append(left, right);
+document.addEventListener('DOMContentLoaded', () => document.body.append(wrap));
+
+left.innerHTML = `<h2>팀 포인트 입력</h2><div class="muted">세션을 먼저 적용하세요.</div><div id="teamGrid" class="grid"></div>`;
+right.innerHTML = `<h3>실시간 순위</h3><div class="muted">세션을 적용하면 갱신됩니다.</div><div id="rankList"></div>`;
+const teamGrid = () => document.getElementById('teamGrid');
+const rankList = () => document.getElementById('rankList');
+
+let unsubscribe = null;
+
+applyBtn.onclick = () => {
+  const s = sessionInput.value.trim();
+  if(!s) { alert("세션ID를 입력하세요"); return; }
+  CURRENT_SESSION = s;
+  renderTeamCards();
+  subscribeRanking();
+};
+
+// 팀 카드 생성
+function renderTeamCards(){
+  teamGrid().innerHTML = "";
+  TEAMS.forEach(team => {
+    const card = document.createElement('div');
+    card.className = "card";
+    card.innerHTML = `<h3>${team}</h3><div class="btns"></div><div class="muted">세션: ${CURRENT_SESSION}</div>`;
+    const btns = card.querySelector('.btns');
+
+    PRESETS.forEach(p => {
+      const b = document.createElement('button');
+      b.textContent = p > 0 ? `+${p}` : `${p}`;
+      b.onclick = async () => {
+        b.disabled = true; setTimeout(()=> b.disabled=false, 400); // 더블클릭 방지
+        const who = prompt("기록자/학생 이름 (선택):") || "익명";
+        const why = prompt("사유 (선택):") || "";
+        await addDoc(collection(db, "pointsEvents"), {
+          sessionId: CURRENT_SESSION,
+          team,
+          points: p,       // number
+          reason: why,     // string
+          by: who,         // string
+          ts: serverTimestamp()
+        });
+      };
+      btns.appendChild(b);
+    });
+
+    teamGrid().appendChild(card);
+  });
+}
+
+// 순위 구독
+function subscribeRanking(){
+  if (unsubscribe) { unsubscribe(); unsubscribe = null; }
+  const qRef = query(collection(db, "pointsEvents"), where("sessionId", "==", CURRENT_SESSION));
+  unsubscribe = onSnapshot(qRef, (snap) => {
+    const totals = new Map(TEAMS.map(t=>[t,0]));
+    snap.forEach(doc => {
+      const d = doc.data();
+      const t = d.team; const v = (typeof d.points === "number")? d.points : 0;
+      if (totals.has(t)) totals.set(t, totals.get(t) + v);
+    });
+    const arr = [...totals.entries()].sort((a,b)=> b[1]-a[1]);
+    rankList().innerHTML = arr.map(([t,pt])=> `<div class="row"><span>${t}</span><b>${pt}</b></div>`).join("");
+  });
+}
+</script>
+</head>
+<body>
+</body>
+</html>
